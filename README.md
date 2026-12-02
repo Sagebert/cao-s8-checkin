@@ -106,3 +106,33 @@ El artefacto de Actions se prepara en **Ubuntu 24.04 x64** para la versión exac
 Dentro de este repositorio ejecuta `npm ci --include=dev`: instala también TypeScript y los tipos `@types/node` ya declarados en package.json. No ejecutes npm install desde la carpeta que agrupa los ocho clones, porque no es un proyecto npm. La instalación con `--omit=dev` corresponde al artefacto de producción, no a editar el código fuente.
 
 En VS Code abre la carpeta de este servicio, ejecuta **TypeScript: Select TypeScript Version → Use Workspace Version** y, si conservaba diagnósticos antiguos, **TypeScript: Restart TS Server**. `.vscode/settings.json` señala el TypeScript instalado en este proyecto. Comprueba los errores reales con `npm run typecheck`; `npm test` comprueba sus pruebas.
+
+## Docker
+
+En este espacio de trabajo Linux, con el `.env` existente configurado, ejecuta desde este repositorio. El prefijo del comando de arranque prepara automáticamente PostgreSQL y Mailpit mediante el script compartido de la carpeta superior:
+
+```bash
+docker build -t eya-checkin:local .
+bash ../scripts/docker-infra.sh && \
+docker run -d --name eya-checkin --network host -v "$PWD/.env:/app/.env:ro,Z" eya-checkin:local
+```
+
+El contenedor lee el mismo `.env` que la ejecución nativa, montado en modo lectura. Node interpreta sus comillas; no se copia dentro de la imagen. `--network host` permite usar las direcciones `127.0.0.1` existentes sin crear redes ni cambiar las URL. No uses `-p` con este modo. Detén antes cualquier instancia nativa de este servicio para liberar su puerto. La opción `Z` permite el montaje en Fedora con SELinux.
+
+El contenedor aplica automáticamente las migraciones y después arranca la API. Si la migración falla, el contenedor termina y muestra el motivo en sus registros. Usa la base y el rol ya preparados que indica `DATABASE_URL`; no crea PostgreSQL ni roles, y no carga datos de demostración automáticamente.
+
+Consulta registros y salud:
+
+```bash
+docker logs eya-checkin
+docker inspect --format '{{.State.Health.Status}}' eya-checkin
+```
+
+Para retirar la prueba:
+
+```bash
+docker rm -f eya-checkin
+docker image rm eya-checkin:local
+```
+
+Esto conserva el `.env`, las bases y los archivos persistentes. El modo de red documentado corresponde a Docker Engine en Linux; Docker Desktop requiere habilitar su soporte de red host. No pueden coexistir la instancia nativa y el contenedor usando el mismo puerto.

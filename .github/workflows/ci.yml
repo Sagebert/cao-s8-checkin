@@ -39,6 +39,71 @@ jobs:
       - name: Ejecutar pruebas independientes
         run: npm test
 
+  seguridad:
+    name: Seguridad (Código, Dockerfile e Imagen)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Obtener código
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Preparar Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: 1. Scan de Código y Dependencias (npm audit)
+        run: npm audit --audit-level=high
+      - name: 2. Scan de Dockerfile (Checkov)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          file: Dockerfile
+          framework: dockerfile
+          soft_fail: false
+      - name: Limpiar reporte temporal de Checkov
+        run: sudo rm -f results.sarif
+      - name: Construir imagen Docker para escaneo
+        run: docker build -t servicio-scan:ci .
+      - name: 3. Scan de Imagen Docker (Grype)
+        uses: anchore/scan-action@v4
+        with:
+          image: "servicio-scan:ci"
+          fail-build: true
+          severity-cutoff: critical
+
+  firmar_imagen:
+    name: Publicar y Firmar Imagen (Cosign)
+    needs: [verificar, seguridad]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Obtener código
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Instalar Cosign
+        uses: sigstore/cosign-installer@v3.7.0
+      - name: Iniciar sesión en GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Construir y subir imagen Docker a GHCR
+        id: build-push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository }}:latest
+      - name: Firmar imagen criptográficamente con Cosign
+        env:
+          COSIGN_EXPERIMENTAL: "true"
+        run: |
+          cosign sign --yes ghcr.io/${{ github.repository }}@${{ steps.build-push.outputs.digest }}
+
   empaquetar:
     name: Empaquetar
     needs: [verificar, seguridad]

@@ -1,0 +1,23 @@
+FROM node:24.20.0-trixie-slim AS dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
+FROM gcr.io/distroless/nodejs24-debian13:nonroot
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=dependencies /app/node_modules/ ./node_modules/
+COPY package.json ./
+COPY src/ ./src/
+COPY scripts/service.ts ./scripts/service.ts
+COPY contracts/openapi.yaml ./contracts/openapi.yaml
+COPY migrations/ ./migrations/
+
+# Coincide con el propietario de .env y los montajes locales de testing.
+USER 1000:1000
+EXPOSE 3007
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["/nodejs/bin/node", "-e", "try { process.loadEnvFile('/app/.env') } catch (error) { if (error.code !== 'ENOENT') throw error }; fetch('http://127.0.0.1:'+process.env.PORT+'/health',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+CMD ["scripts/service.ts", "serve"]

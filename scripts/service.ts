@@ -7,7 +7,7 @@ import { connect, transaction } from "../src/lib/db.ts";
 
 const command = process.argv[2] ?? "start";
 const name: string = "checkin";
-if (!["start", "migrate", "seed"].includes(command)) throw new Error("Comando inválido.");
+if (!["start", "migrate", "seed", "serve"].includes(command)) throw new Error("Comando inválido.");
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); }
 catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 const pool = name === "notifications" ? undefined : connect();
@@ -18,48 +18,54 @@ const migrations = pool
       .sort()
   : [];
 const versions = migrations.map((file) => file.slice(0, -4));
-if (command === "migrate" || command === "seed") {
+if (command === "migrate" || command === "serve") {
+  if (!pool) throw new Error("Comando no aplicable al servicio.");
   try {
-    if (!pool || (command === "seed" && name !== "auth"))
-      throw new Error("Comando no aplicable al servicio.");
-    if (command === "migrate") {
-      const applied = await transaction(pool, async (client) => {
-        await client.query("SELECT pg_advisory_xact_lock(101)");
-        await client.query(
-          "CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)",
-        );
-        const { rows } = await client.query<{ version: string }>(
-          "SELECT version FROM schema_migrations",
-        );
-        const existing = new Set(rows.map(({ version }) => version));
-        const added: string[] = [];
-        for (const file of migrations) {
-          const version = file.slice(0, -4);
-          if (existing.has(version)) continue;
-          const sql = await readFile(new URL(file, serviceDir), "utf8");
-          await client.query(sql);
-          await client.query(
-            "INSERT INTO schema_migrations (version) VALUES ($1)",
-            [version],
-          );
-          added.push(version);
-        }
-        return added;
-      });
-      console.log(
-        applied.length
-          ? `${name}: migraciones aplicadas (${applied.join(", ")}).`
-          : `${name}: migraciones al día.`,
+    const applied = await transaction(pool, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(101)");
+      await client.query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)",
       );
-    } else {
-      const { seed } = await import(String("../src/index.ts"));
-      await seed(pool);
-      console.log("auth: cuentas ficticias preparadas.");
-    }
+      const { rows } = await client.query<{ version: string }>(
+        "SELECT version FROM schema_migrations",
+      );
+      const existing = new Set(rows.map(({ version }) => version));
+      const added: string[] = [];
+      for (const file of migrations) {
+        const version = file.slice(0, -4);
+        if (existing.has(version)) continue;
+        const sql = await readFile(new URL(file, serviceDir), "utf8");
+        await client.query(sql);
+        await client.query(
+          "INSERT INTO schema_migrations (version) VALUES ($1)",
+          [version],
+        );
+        added.push(version);
+      }
+      return added;
+    });
+    console.log(
+      applied.length
+        ? `${name}: migraciones aplicadas (${applied.join(", ")}).`
+        : `${name}: migraciones al día.`,
+    );
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+  if (command === "migrate") await pool.end();
+}
+if (command === "seed") {
+  try {
+    if (!pool || name !== "auth") throw new Error("Comando no aplicable al servicio.");
+    const { seed } = await import(String("../src/index.ts"));
+    await seed(pool);
+    console.log("auth: cuentas ficticias preparadas.");
   } finally {
     await pool?.end();
   }
-} else {
+}
+if (command === "start" || command === "serve") {
   const { createApi, logger } = await import("../src/lib/api.ts");
   const log = logger(name, env("LOG_LEVEL"));
   const { mount } = await import(String("../src/index.ts"));
